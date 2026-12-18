@@ -1,0 +1,28 @@
+version: 0.2
+env:
+  shell: bash
+  variables:
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    DOTNET_NOLOGO: "1"
+  exported-variables:
+    - UPLOAD_CHANGE_SET
+phases:
+  install:
+    runtime-versions:
+      dotnet: "10.0"
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR"
+        [[ "$AWS_DEFAULT_REGION" = eu-west-2 ]]
+        [[ "$AI4NG_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+        [[ "$AI4NG_SOURCE_SHA" = "$CODEBUILD_RESOLVED_SOURCE_VERSION" ]]
+        [[ "$(dotnet --version)" = 10.* ]]
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        dotnet test test/AI4NGUploadLambda.Tests/AI4NGUploadLambda.Tests.csproj -c Release -p:PublishReadyToRun=false --logger "trx;LogFileName=tests.trx" --results-directory "$work/tests"
+        dotnet publish src/AI4NGUploadLambda/AI4NGUploadLambda.csproj -c Release -r linux-x64 --self-contained false -p:PublishReadyToRun=false -o "$work/app"
+        python3 ci-cd/preview_upload.py "$work"
+        export UPLOAD_CHANGE_SET="$(cat "$work/change.txt")"
+        echo "Preview only. UPLOAD_CHANGE_SET=$UPLOAD_CHANGE_SET"

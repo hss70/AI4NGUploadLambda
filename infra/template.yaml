@@ -65,7 +65,7 @@ Resources:
   AI4NGUploadLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-upload-lambda-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-upload-lambda-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -82,14 +82,8 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action:
-                  - s3:PutObject
-                  - s3:GetObject
-                  - s3:AbortMultipartUpload
+                Action: s3:PutObject
                 Resource: !Sub ${EEGUploadBucket.Arn}/*
-              - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt EEGUploadBucket.Arn
       Tags:
         - Key: Project
           Value: AI4NG
@@ -101,7 +95,7 @@ Resources:
     DependsOn: UploadLambdaLogGroup
     Properties:
       FunctionName: !Sub ai4ng-${Environment}-upload
-      Runtime: dotnet8
+      Runtime: dotnet10
       Handler: AI4NGUploadLambda::AI4NGUploadLambda.Function::FunctionHandler
       CodeUri: ../src/AI4NGUploadLambda/
       MemorySize: 512
@@ -152,7 +146,7 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub
-        - arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/*/api/upload
+        - arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${Environment}/GET/api/upload
         - ApiId:
             Fn::ImportValue:
               Fn::Sub: AI4NG-${Environment}-SharedHttpApiId

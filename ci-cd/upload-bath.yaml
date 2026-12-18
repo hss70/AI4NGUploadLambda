@@ -1,0 +1,187 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Bath Upload CI. Produces a proposed change set only.
+Parameters:
+  ConnectionArn:
+    Type: String
+    Description: Available GitHub connection authorised for hss70/AI4NGUploadLambda in Bath
+    AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[A-Za-z0-9-]+$'
+  DetectChanges:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Start a run on new uni-prod commits. Every run ends with an unexecuted preview or a no-op.
+
+Resources:
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/codebuild/AI4NG-UploadCI-build-prod
+      RetentionInDays: 30
+
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-prod-upload-ci-build
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/AI4NG-UploadCI-build-prod
+      Policies:
+        - PolicyName: BuildUploadPreview
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BuildLogs.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:GetBucketAcl, s3:GetBucketVersioning]
+                Resource: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub
+                  - '${BucketArn}/AI4NG-UploadCI-prod/*'
+                  - BucketArn: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub
+                  - '${BucketArn}/AI4NG-UploadLambda-prod/ci/*'
+                  - BucketArn: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action: [cloudformation:DescribeStacks, cloudformation:DescribeChangeSet]
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-UploadLambda-prod/*
+              - Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-UploadLambda-prod/*
+                Condition:
+                  StringLike:
+                    cloudformation:ChangeSetName: bath-upload-*
+                  'Null':
+                    cloudformation:RoleArn: 'true'
+              - Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: AI4NG-UploadCI-build-prod
+      ServiceRole: !GetAtt BuildRole.Arn
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: ci-cd/buildspec-upload-bath.yml
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        Image: aws/codebuild/standard:7.0
+        ImagePullCredentialsType: CODEBUILD
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - Name: ARTIFACT_BUCKET
+            Value: !ImportValue AI4NG-prod-SamArtifactBucketName
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BuildLogs
+      TimeoutInMinutes: 20
+      ConcurrentBuildLimit: 1
+
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-prod-upload-ci-pipeline
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SourceAndBuildUpload
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codeconnections:UseConnection, codestar-connections:UseConnection]
+                Resource: !Ref ConnectionArn
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds, codebuild:StopBuild]
+                Resource: !GetAtt BuildProject.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketVersioning, s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:GetObjectTagging
+                  - s3:GetObjectVersionTagging
+                  - s3:PutObject
+                  - s3:PutObjectTagging
+                  - s3:AbortMultipartUpload
+                Resource: !Sub
+                  - '${BucketArn}/AI4NG-UploadCI-prod/*'
+                  - BucketArn: !ImportValue AI4NG-prod-SamArtifactBucketArn
+  UploadPipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: AI4NG-UploadCI-prod
+      PipelineType: V2
+      ExecutionMode: QUEUED
+      RestartExecutionOnUpdate: false
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore:
+        Type: S3
+        Location: !ImportValue AI4NG-prod-SamArtifactBucketName
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: AI4NGSource
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: CodeStarSourceConnection
+                Version: '1'
+              Namespace: SourceVariables
+              Configuration:
+                ConnectionArn: !Ref ConnectionArn
+                FullRepositoryId: hss70/AI4NGUploadLambda
+                BranchName: uni-prod
+                DetectChanges: !Ref DetectChanges
+                OutputArtifactFormat: CODE_ZIP
+              OutputArtifacts:
+                - Name: SourceArtifact
+              RunOrder: 1
+        - Name: BuildAndPreview
+          Actions:
+            - Name: TestPackageAndPreview
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: '1'
+              Namespace: PreviewVariables
+              Configuration:
+                ProjectName: !Ref BuildProject
+                EnvironmentVariables: '[{"name":"AI4NG_SOURCE_SHA","value":"#{SourceVariables.CommitId}","type":"PLAINTEXT"}]'
+              InputArtifacts:
+                - Name: SourceArtifact
+              RunOrder: 1
+
+Outputs:
+  PipelineName:
+    Value: !Ref UploadPipeline
+  BuildProjectName:
+    Value: !Ref BuildProject
+  LogGroup:
+    Value: !Ref BuildLogs
