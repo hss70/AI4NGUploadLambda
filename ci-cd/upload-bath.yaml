@@ -5,11 +5,19 @@ Parameters:
     Type: String
     Description: Available GitHub connection authorised for hss70/AI4NGUploadLambda in Bath
     AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[A-Za-z0-9-]+$'
+  EnablePathTriggers:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Automatically start only for relevant uni-prod file changes.
   DetectChanges:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
     Description: Start a run on new uni-prod commits. Every run ends with an unexecuted preview or a no-op.
+
+Conditions:
+  UsePathTriggers: !Equals [!Ref EnablePathTriggers, 'true']
 
 Resources:
   BuildLogs:
@@ -137,6 +145,22 @@ Resources:
     Properties:
       Name: AI4NG-UploadCI-prod
       PipelineType: V2
+      Triggers: !If
+        - UsePathTriggers
+        - - ProviderType: CodeStarSourceConnection
+            GitConfiguration:
+              SourceActionName: AI4NGSource
+              Push:
+                - Branches:
+                    Includes: [uni-prod]
+                  FilePaths:
+                    Includes:
+                      - 'src/AI4NGUploadLambda/**'
+                      - 'test/AI4NGUploadLambda.Tests/**'
+                      - 'infra/template.yaml'
+                      - 'ci-cd/buildspec-upload-bath.yml'
+                      - 'ci-cd/preview_upload.py'
+        - !Ref AWS::NoValue
       ExecutionMode: QUEUED
       RestartExecutionOnUpdate: false
       RoleArn: !GetAtt PipelineRole.Arn
@@ -157,7 +181,7 @@ Resources:
                 ConnectionArn: !Ref ConnectionArn
                 FullRepositoryId: hss70/AI4NGUploadLambda
                 BranchName: uni-prod
-                DetectChanges: !Ref DetectChanges
+                DetectChanges: !If [UsePathTriggers, 'false', !Ref DetectChanges]
                 OutputArtifactFormat: CODE_ZIP
               OutputArtifacts:
                 - Name: SourceArtifact
