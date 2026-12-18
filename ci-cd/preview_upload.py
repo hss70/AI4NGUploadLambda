@@ -1,4 +1,4 @@
-"""CodeBuild only. Build a versioned Lambda ZIP and preview the existing Bath SAM stack."""
+"""CodeBuild preview and read-only local --check-existing ARN mode. Build a versioned Lambda ZIP and preview the existing Bath SAM stack."""
 import hashlib
 import json
 import os
@@ -66,19 +66,47 @@ def package_source(source):
 
 
 def check_plan(changes):
+    # An ARN reference can cause CloudFormation to re-evaluate IntegrationUri.
+    # Require the precise dependency edge. Never allow a direct API edit.
+    expected = {
+        "AI4NGUploadLambda": ("AWS::Lambda::Function", "Code", "Static",
+                               "DirectModification", None),
+        "UploadIntegration": ("AWS::ApiGatewayV2::Integration", "IntegrationUri", "Dynamic",
+                              "ResourceAttribute", "AI4NGUploadLambda.Arn"),
+    }
+    seen = set()
     for item in changes:
         rc = item["ResourceChange"]
-        print("Preview:", rc["LogicalResourceId"], rc["Action"], rc.get("Replacement"),
-              [(d["Target"].get("Attribute"), d["Target"].get("Name"), d.get("Evaluation"))
-               for d in rc.get("Details", [])], flush=True)
-    require(len(changes) == 1, "Unexpected resource changes. Do not execute this preview.")
-    c = changes[0]["ResourceChange"]
-    require(c["LogicalResourceId"] == "AI4NGUploadLambda" and c["ResourceType"] == "AWS::Lambda::Function"
-            and c["Action"] == "Modify" and c.get("Replacement") == "False",
-            "Only an in-place update of AI4NGUploadLambda is expected.")
-    targets = [d.get("Target", {}) for d in c.get("Details", [])]
-    require(c.get("Scope") == ["Properties"] and targets and all(t.get("Attribute") == "Properties" and t.get("Name") == "Code"
-                            for t in targets), "Changes beyond Lambda Code detected. Review separately.")
+        name = rc["LogicalResourceId"]
+        details = rc.get("Details", [])
+        print("Preview:", name, rc.get("Action"), rc.get("Replacement"), rc.get("Scope"),
+              [(d.get("Target", {}).get("Name"), d.get("Evaluation"), d.get("ChangeSource"),
+                d.get("CausingEntity"), d.get("Target", {}).get("RequiresRecreation"))
+               for d in details], flush=True)
+        require(name in expected and name not in seen, "Unexpected or duplicate resource: " + name)
+        seen.add(name)
+        require(rc.get("Action") == "Modify" and rc.get("Replacement") == "False"
+                and rc.get("Scope") == ["Properties"] and len(details) == 1,
+                "Unexpected scope, replacement or detail count for " + name)
+        d = details[0]
+        target = d.get("Target", {})
+        actual = (rc.get("ResourceType"), target.get("Name"), d.get("Evaluation"),
+                  d.get("ChangeSource"), d.get("CausingEntity"))
+        require(target.get("Attribute") == "Properties" and target.get("RequiresRecreation") == "Never"
+                and actual == expected[name], "Unexpected change or dependency for " + name)
+    require("AI4NGUploadLambda" in seen, "Missing Upload Lambda code update.")
+
+
+def check_existing(arn):
+    prefix = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:changeSet/bath-upload-"
+    require(arn.startswith(prefix), "Expected a Bath Upload preview ARN.")
+    result = aws("cloudformation", "describe-change-set", "--stack-name", STACK,
+                 "--change-set-name", arn, "--profile", "bath")
+    require(result.get("StackName") == STACK and result.get("ChangeSetId") == arn
+            and result.get("Status") == "CREATE_COMPLETE" and result.get("ExecutionStatus") == "AVAILABLE",
+            "Expected an available preview for the Bath Upload stack.")
+    check_plan(result["Changes"])
+    print("Change shape accepted. Read-only check only. No change set executed.")
 
 
 def main(work):
@@ -125,4 +153,9 @@ def main(work):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-existing":
+        check_existing(sys.argv[2])
+    elif len(sys.argv) == 2 and not sys.argv[1].startswith("-"):
+        main(Path(sys.argv[1]))
+    else:
+        sys.exit("Expected a CodeBuild work directory or --check-existing ARN.")
