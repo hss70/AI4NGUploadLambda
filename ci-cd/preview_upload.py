@@ -50,14 +50,34 @@ def package(work):
     return dest
 
 
+def package_source(source):
+    """Mirror SAM CLI packaging for this single hash-pinned, flat template only."""
+    data = source.encode()
+    require(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == TEMPLATE_SHA,
+            "SAM source differs from the reviewed Bath version. Review the infrastructure separately.")
+    # SAM CLI emits GetAtt as a pair and assigns SamResourceId even to non-functions.
+    source, refs = re.subn(r"!GetAtt ([A-Za-z0-9]+)\.Arn$",
+                           r'{"Fn::GetAtt": ["\1", "Arn"]}', source, flags=re.MULTILINE)
+    source, resources = re.subn(r"^  ([A-Za-z0-9]+):\n(?=    Type: AWS::)",
+                                r"  \1:\n    Metadata:\n      SamResourceId: \1\n",
+                                source, flags=re.MULTILINE)
+    require(refs == 5 and resources == 8, "Unexpected SAM template structure.")
+    return source
+
+
 def check_plan(changes):
+    for item in changes:
+        rc = item["ResourceChange"]
+        print("Preview:", rc["LogicalResourceId"], rc["Action"], rc.get("Replacement"),
+              [(d["Target"].get("Attribute"), d["Target"].get("Name"), d.get("Evaluation"))
+               for d in rc.get("Details", [])], flush=True)
     require(len(changes) == 1, "Unexpected resource changes. Do not execute this preview.")
     c = changes[0]["ResourceChange"]
     require(c["LogicalResourceId"] == "AI4NGUploadLambda" and c["ResourceType"] == "AWS::Lambda::Function"
             and c["Action"] == "Modify" and c.get("Replacement") == "False",
             "Only an in-place update of AI4NGUploadLambda is expected.")
     targets = [d.get("Target", {}) for d in c.get("Details", [])]
-    require(targets and all(t.get("Attribute") == "Properties" and t.get("Name") == "Code"
+    require(c.get("Scope") == ["Properties"] and targets and all(t.get("Attribute") == "Properties" and t.get("Name") == "Code"
                             for t in targets), "Changes beyond Lambda Code detected. Review separately.")
 
 
@@ -72,9 +92,7 @@ def main(work):
             and {x["ParameterKey"]: x["ParameterValue"] for x in stack["Parameters"]} == {"Environment": "prod"},
             "Expected the existing stable prod stack without a separate CloudFormation role.")
     source = Path("infra/template.yaml").read_text(encoding="utf-8")
-    data = source.encode()
-    require(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == TEMPLATE_SHA,
-            "SAM source differs from the reviewed Bath version. Review the infrastructure separately.")
+    source = package_source(source)
     old = "CodeUri: ../src/AI4NGUploadLambda/"
     require(source.count(old) == 1, "Unexpected SAM source layout.")
     archive = package(work)
